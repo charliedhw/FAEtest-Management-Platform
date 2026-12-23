@@ -73,6 +73,14 @@ public class ProjectController {
         return Result.ok();
     }
 
+    @PostMapping("/close")
+    public Result<Void> closeProject(@RequestBody Map<String, Object> body) {
+        Long id = Long.valueOf(body.get("id").toString());
+        String closeReason = body.get("closeReason") == null ? null : body.get("closeReason").toString();
+        projectService.closeProject(id, closeReason);
+        return Result.ok();
+    }
+
     @PostMapping("/updateBid")
     public Result<Void> updateBid(@RequestBody Map<String, Object> body) {
         Long id = Long.valueOf(body.get("id").toString());

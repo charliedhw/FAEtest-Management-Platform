@@ -25,6 +25,8 @@ import org.mockito.ArgumentCaptor;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
@@ -48,6 +50,7 @@ class ProjectServiceImplTest {
         TableInfoHelper.initTableInfo(new MapperBuilderAssistant(new MybatisConfiguration(), ""), TestReport.class);
         LoginUser user = new LoginUser();
         user.setUserId(7L);
+        user.setRealName("测试人员");
         user.setRoles(List.of("TESTER"));
         UserContext.set(user);
         project = new TestProject();
@@ -124,5 +127,62 @@ class ProjectServiceImplTest {
         verify(reportMapper, never()).selectCount(any());
         verify(projectMapper).updateById(any(TestProject.class));
         verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void closeRejectsBlankReason() {
+        BizException error = assertThrows(BizException.class, () -> service.closeProject(1L, " \n "));
+        assertEquals("关闭项目前必须填写关闭理由", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void closeRejectsCompletedProject() {
+        project.setStatus("COMPLETED");
+        BizException error = assertThrows(BizException.class, () -> service.closeProject(1L, "客户取消测试"));
+        assertEquals("已完成项目不能关闭", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void closeSucceedsAndRecordsAuditFields() {
+        when(resourceService.recycleByProject(1L)).thenReturn(1);
+        service.closeProject(1L, "  客户取消后续测试  ");
+        ArgumentCaptor<TestProject> updated = ArgumentCaptor.forClass(TestProject.class);
+        verify(projectMapper).updateById(updated.capture());
+        assertEquals("CLOSED", updated.getValue().getStatus());
+        assertEquals("客户取消后续测试", updated.getValue().getCloseReason());
+        assertEquals(7L, updated.getValue().getCloseBy());
+        assertEquals("测试人员", updated.getValue().getCloseByName());
+        assertNotNull(updated.getValue().getCloseTime());
+        verify(resourceService).recycleByProject(1L);
+    }
+
+    @Test
+    void closedProjectCannotChangeStatus() {
+        project.setStatus("CLOSED");
+        BizException error = assertThrows(BizException.class, () -> service.updateStatus(1L, "IN_PROGRESS"));
+        assertEquals("项目已关闭，后续不再测试，不能变更状态", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void genericUpdateCannotBypassCloseReason() {
+        TestProject update = new TestProject();
+        update.setId(1L);
+        update.setStatus("CLOSED");
+        BizException error = assertThrows(BizException.class, () -> service.update(update));
+        assertEquals("请通过关闭项目功能填写关闭理由", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void closedProjectCannotEditTestingContent() {
+        project.setStatus("CLOSED");
+        assertFalse(service.canEditProgress(1L));
     }
 }

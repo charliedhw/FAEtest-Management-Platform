@@ -31,6 +31,11 @@
         <el-descriptions-item label="硬件配置" :span="2"><div class="long-text">{{ project.hardwareConfig }}</div></el-descriptions-item>
         <el-descriptions-item label="软件及应用" :span="2"><div class="long-text">{{ project.softwareApp }}</div></el-descriptions-item>
         <el-descriptions-item label="测试结论" :span="2"><div class="long-text">{{ project.testConclusion }}</div></el-descriptions-item>
+        <template v-if="project.status === 'CLOSED'">
+          <el-descriptions-item label="关闭人">{{ project.closeByName || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="关闭时间">{{ formatDateTime(project.closeTime) || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="关闭理由" :span="2"><div class="long-text">{{ project.closeReason || '历史关闭项目未记录关闭理由' }}</div></el-descriptions-item>
+        </template>
       </el-descriptions>
 
       <!-- 操作按钮 -->
@@ -41,7 +46,8 @@
           <el-button v-if="project.status === 'PAUSED'" type="primary" size="small" @click="changeStatus('IN_PROGRESS')">恢复</el-button>
           <el-button v-if="['IN_PROGRESS','PAUSED'].includes(project.status)" type="success" size="small" @click="changeStatus('COMPLETED')">完成</el-button>
         </template>
-        <el-button size="small" type="primary" plain @click="openEdit">编辑信息</el-button>
+        <el-button v-if="perm.editProgress" size="small" type="primary" plain @click="openEdit">编辑信息</el-button>
+        <el-button v-if="perm.close" size="small" type="danger" plain @click="openCloseDialog">关闭项目</el-button>
         <el-button v-if="perm.setKey" size="small" @click="toggleKey">{{ project.isKeyProject === 1 ? '取消重点' : '设为重点' }}</el-button>
       </div>
     </el-card>
@@ -121,11 +127,28 @@
         <el-table-column label="操作" width="120">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="handleDownload(row)">下载</el-button>
-            <el-button link type="danger" size="small" @click="handleDeleteReport(row)">删除</el-button>
+            <el-button v-if="perm.editProgress" link type="danger" size="small" @click="handleDeleteReport(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
+
+    <!-- 关闭项目 -->
+    <el-dialog v-model="closeVisible" title="关闭项目" width="560px" :close-on-click-modal="false">
+      <el-alert type="warning" :closable="false" show-icon style="margin-bottom:16px">
+        <template #title>关闭表示项目未测试完成，后续不再测试</template>
+        <template #default>关闭后不能填写进展、上传报告或变更状态，项目名下借用的资源会自动回收。</template>
+      </el-alert>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="关闭理由" required>
+          <el-input v-model="closeReason" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="请说明未测试完成及后续不再测试的原因" @keydown.ctrl.enter="confirmClose" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="closeVisible = false">取消</el-button>
+        <el-button type="danger" :loading="closeSaving" @click="confirmClose">确认关闭</el-button>
+      </template>
+    </el-dialog>
 
     <!-- 填写进展 -->
     <el-dialog v-model="progressVisible" title="填写测试进展" width="600px">
@@ -287,7 +310,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getProjectDetail, updateProjectStatus, updateProject, listProgress, addProgress, listReport, uploadReport, deleteReport, downloadReport, getAllDict, listStage, addStage, updateStage, deleteStage, getProjectProgress, listUserByRole } from '../../api'
+import { getProjectDetail, updateProjectStatus, closeProject, updateProject, listProgress, addProgress, listReport, uploadReport, deleteReport, downloadReport, getAllDict, listStage, addStage, updateStage, deleteStage, getProjectProgress, listUserByRole } from '../../api'
 import { formatDateTime, formatDate, formatTestType } from '../../utils/format'
 
 const route = useRoute()
@@ -313,6 +336,9 @@ const stageList = ref([])
 const progressData = ref({ total: 0, done: 0, inProgress: 0, notStart: 0, percent: 0 })
 const stageVisible = ref(false)
 const stageForm = ref({})
+const closeVisible = ref(false)
+const closeSaving = ref(false)
+const closeReason = ref('')
 
 // 进度条颜色
 const progressColor = computed(() => {
@@ -353,7 +379,8 @@ const perm = computed(() => {
     startTest: p?.startTest ?? false,
     updateBid: p?.updateBid ?? true,
     setKey: p?.setKey ?? false,
-    editProgress: p?.editProgress ?? false
+    editProgress: p?.editProgress ?? false,
+    close: p?.close ?? false
   }
 })
 
@@ -391,6 +418,28 @@ const changeStatus = async (status) => {
   await updateProjectStatus({ id: projectId, status })
   ElMessage.success('状态已更新')
   load()
+}
+
+const openCloseDialog = () => {
+  closeReason.value = ''
+  closeVisible.value = true
+}
+
+const confirmClose = async () => {
+  const reason = String(closeReason.value || '').trim()
+  if (!reason) {
+    ElMessage.warning('请填写关闭理由')
+    return
+  }
+  closeSaving.value = true
+  try {
+    await closeProject({ id: projectId, closeReason: reason })
+    ElMessage.success('项目已关闭')
+    closeVisible.value = false
+    await load()
+  } finally {
+    closeSaving.value = false
+  }
 }
 
 // 打开编辑对话框,回填当前数据

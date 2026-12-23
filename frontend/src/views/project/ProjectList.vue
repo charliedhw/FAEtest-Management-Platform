@@ -80,22 +80,39 @@
             </template>
           </el-table-column>
         </template>
-        <el-table-column label="操作" :width="colWidths.__ops || 150" fixed="right">
+        <el-table-column label="操作" :width="colWidths.__ops || 220" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(`/project/${row.id}`)">详情</el-button>
+            <el-button v-if="canCloseRow(row)" link type="warning" size="small" @click="openCloseDialog(row)">关闭</el-button>
             <el-button v-if="canDeleteRow(row)" link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
       <el-pagination style="margin-top:16px;justify-content:flex-end" background layout="total,prev,pager,next,sizes" :total="total" :page-size="query.pageSize" :current-page="query.pageNum" :page-sizes="[10,20,50]" @current-change="(p) => { query.pageNum = p; load() }" @size-change="(s) => { query.pageSize = s; load() }" />
     </el-card>
+    <el-dialog v-model="closeVisible" title="关闭项目" width="560px" :close-on-click-modal="false">
+      <el-alert type="warning" :closable="false" show-icon style="margin-bottom:16px">
+        <template #title>关闭表示项目未测试完成，后续不再测试</template>
+        <template #default>关闭后不能填写进展、上传报告或变更状态，项目名下借用的资源会自动回收。</template>
+      </el-alert>
+      <div style="margin-bottom:12px">项目：<strong>{{ closeForm.projectName }}</strong></div>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item label="关闭理由" required>
+          <el-input v-model="closeForm.closeReason" type="textarea" :rows="4" maxlength="500" show-word-limit placeholder="请说明未测试完成及后续不再测试的原因" @keydown.ctrl.enter="confirmClose" />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <el-button @click="closeVisible = false">取消</el-button>
+        <el-button type="danger" :loading="closeSaving" @click="confirmClose">确认关闭</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup>
 import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getProjectPage, deleteProject, getAllDict, getDimensionStats, exportProjects } from '../../api'
+import { getProjectPage, deleteProject, closeProject, getAllDict, getDimensionStats, exportProjects } from '../../api'
 import { useUserStore } from '../../store/user'
 import { formatDateTime, formatTestType } from '../../utils/format'
 import { Search, SetUp, Download } from '@element-plus/icons-vue'
@@ -123,13 +140,21 @@ const canDeleteRow = (row) => {
   if (userStore.hasRole('ADMIN') || userStore.hasRole('RESOURCE_ADMIN') || userStore.hasRole('FAE_LEADER')) return true
   return row.status === 'CLOSED' && String(row.createBy) === String(userStore.userId)
 }
+const canCloseRow = (row) => {
+  if (!['NOT_START', 'IN_PROGRESS', 'PAUSED'].includes(row.status)) return false
+  if (userStore.hasRole('ADMIN')) return true
+  return String(row.testerIds || '').split(',').map(s => s.trim()).includes(String(userStore.userId))
+}
+const closeVisible = ref(false)
+const closeSaving = ref(false)
+const closeForm = ref({ id: null, projectName: '', closeReason: '' })
 
 const statusMap = { NOT_START: '未开始', IN_PROGRESS: '进行中', PAUSED: '暂停', COMPLETED: '已完成', CLOSED: '关闭', REJECTED: '已驳回' }
 const statusType = (s) => ({ NOT_START: 'info', IN_PROGRESS: 'warning', PAUSED: 'warning', COMPLETED: 'success', CLOSED: 'info', REJECTED: 'danger' }[s] || '')
 
 // ===== 列自定义 =====
 // 列定义版本：新增/调整列时递增，使旧的列宽缓存失效
-const COL_DEF_VERSION = '2'
+const COL_DEF_VERSION = '3'
 
 const defaultColumns = [
   { prop: 'projectNo', label: '项目编号', width: 130, visible: true },
@@ -145,6 +170,7 @@ const defaultColumns = [
   { prop: 'testType', label: '测试类型', width: 110, visible: false, custom: true },
   { prop: 'deviceType', label: '测试设备', width: 110, visible: false },
   { prop: 'status', label: '状态', width: 90, visible: true, custom: true, tooltip: false },
+  { prop: 'closeReason', label: '关闭理由', width: 220, visible: false },
   { prop: 'isKeyProject', label: '重点', width: 70, visible: true, custom: true, tooltip: false },
   { prop: 'testStartTime', label: '开始时间', width: 110, visible: false },
   { prop: 'testEndTime', label: '结束时间', width: 110, visible: false },
@@ -243,6 +269,28 @@ const loadFilterOptions = async () => {
   dicts.value = dictRes.data
   testerOptions.value = Object.keys(testerRes.data || {})
   deviceOptions.value = Object.keys(deviceRes.data || {})
+}
+
+const openCloseDialog = (row) => {
+  closeForm.value = { id: row.id, projectName: row.projectName, closeReason: '' }
+  closeVisible.value = true
+}
+
+const confirmClose = async () => {
+  const reason = String(closeForm.value.closeReason || '').trim()
+  if (!reason) {
+    ElMessage.warning('请填写关闭理由')
+    return
+  }
+  closeSaving.value = true
+  try {
+    await closeProject({ id: closeForm.value.id, closeReason: reason })
+    ElMessage.success('项目已关闭')
+    closeVisible.value = false
+    await load()
+  } finally {
+    closeSaving.value = false
+  }
 }
 
 const handleDelete = async (row) => {

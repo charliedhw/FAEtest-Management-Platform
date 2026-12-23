@@ -249,12 +249,15 @@ public class ProjectServiceImpl implements ProjectService {
         boolean isAdmin = roles.contains("ADMIN");
         boolean isApprover = roles.contains("APPROVER");
         boolean isAssignedTester = isAssignedTester(project, uid);
+        boolean isClosed = "CLOSED".equals(project.getStatus());
+        boolean canOperateStatus = isAdmin || isAssignedTester;
 
         java.util.Map<String, Boolean> perm = new java.util.HashMap<>();
-        perm.put("startTest", isAdmin || isAssignedTester);
+        perm.put("startTest", canOperateStatus && !isClosed);
         perm.put("updateBid", true);
-        perm.put("setKey", isAdmin || isApprover);
-        perm.put("editProgress", isAdmin || isAssignedTester);
+        perm.put("setKey", !isClosed && (isAdmin || isApprover));
+        perm.put("editProgress", canOperateStatus && !isClosed);
+        perm.put("close", canOperateStatus && !isClosed && !"COMPLETED".equals(project.getStatus()));
         boolean canDelete = isAdmin || roles.contains("RESOURCE_ADMIN") || roles.contains("FAE_LEADER")
                 || ("CLOSED".equals(project.getStatus()) && uid != null && uid.equals(project.getCreateBy()));
         perm.put("delete", canDelete);
@@ -285,8 +288,9 @@ public class ProjectServiceImpl implements ProjectService {
     private TestProject requireStatusOperationProject(Long id) {
         TestProject project = projectMapper.selectById(id);
         if (project == null) throw new BizException("项目不存在");
-        java.util.Map<String, Boolean> perm = calcPermissions(project);
-        if (!perm.get("startTest")) {
+        boolean allowed = UserContext.getRoles().contains("ADMIN")
+                || isAssignedTester(project, UserContext.getUserId());
+        if (!allowed) {
             throw new BizException("只有管理员或被分配的FAE测试人员才能操作测试状态");
         }
         return project;
@@ -355,7 +359,7 @@ public class ProjectServiceImpl implements ProjectService {
     @Override
     public boolean canEditProgress(Long projectId) {
         TestProject project = projectMapper.selectById(projectId);
-        if (project == null) return false;
+        if (project == null || "CLOSED".equals(project.getStatus())) return false;
         java.util.List<String> roles = UserContext.getRoles();
         if (roles.contains("ADMIN")) return true;
         return isAssignedTester(project, UserContext.getUserId());
@@ -364,12 +368,20 @@ public class ProjectServiceImpl implements ProjectService {
     @Override
     public void update(TestProject project) {
         if (project.getId() == null) throw new BizException("项目ID不能为空");
-        // 编辑权限：管理员或被分配的测试人员
-        if (!canEditProgress(project.getId())) {
-            throw new BizException("只有管理员或被分配的测试人员才能编辑项目");
-        }
         TestProject old = projectMapper.selectById(project.getId());
         if (old == null) throw new BizException("项目不存在");
+        // 编辑权限：管理员或被分配的测试人员
+        boolean allowed = UserContext.getRoles().contains("ADMIN")
+                || isAssignedTester(old, UserContext.getUserId());
+        if (!allowed) {
+            throw new BizException("只有管理员或被分配的测试人员才能编辑项目");
+        }
+        if ("CLOSED".equals(old.getStatus())) {
+            throw new BizException("项目已关闭，不能编辑或重新进入测试流程");
+        }
+        if ("CLOSED".equals(project.getStatus())) {
+            throw new BizException("请通过关闭项目功能填写关闭理由");
+        }
         // 通用编辑接口也允许携带状态，完成项目时不能绕过结论和报告校验
         if ("COMPLETED".equals(project.getStatus()) && !"COMPLETED".equals(old.getStatus())) {
             String conclusion = project.getTestConclusion() == null
@@ -401,6 +413,12 @@ public class ProjectServiceImpl implements ProjectService {
     public void updateStatus(Long id, String status) {
         // 开始/暂停/恢复/完成 等状态操作需要权限
         TestProject current = requireStatusOperationProject(id);
+        if ("CLOSED".equals(current.getStatus())) {
+            throw new BizException("项目已关闭，后续不再测试，不能变更状态");
+        }
+        if ("CLOSED".equals(status)) {
+            throw new BizException("请通过关闭项目功能填写关闭理由");
+        }
         if ("COMPLETED".equals(status)) {
             checkCompletionRequirements(id, current.getTestConclusion());
         }
@@ -408,12 +426,48 @@ public class ProjectServiceImpl implements ProjectService {
         p.setId(id);
         p.setStatus(status);
         projectMapper.updateById(p);
-        // 项目完成或关闭时,自动回收名下借用的资源
-        if ("COMPLETED".equals(status) || "CLOSED".equals(status)) {
+        // 项目完成时自动回收名下借用的资源
+        if ("COMPLETED".equals(status)) {
             int recycled = resourceService.recycleByProject(id);
             if (recycled > 0) {
-                log.info("项目[{}]完成/关闭,自动回收资源 {} 个", id, recycled);
+                log.info("项目[{}]完成,自动回收资源 {} 个", id, recycled);
             }
+        }
+    }
+
+    @Override
+    @Transactional
+    public void closeProject(Long id, String closeReason) {
+        TestProject current = requireStatusOperationProject(id);
+        if ("CLOSED".equals(current.getStatus())) {
+            throw new BizException("项目已关闭，请勿重复操作");
+        }
+        if ("COMPLETED".equals(current.getStatus())) {
+            throw new BizException("已完成项目不能关闭");
+        }
+        if (!java.util.Set.of("NOT_START", "IN_PROGRESS", "PAUSED").contains(current.getStatus())) {
+            throw new BizException("只有未开始、进行中或暂停的项目可以关闭");
+        }
+        if (!StringUtils.hasText(closeReason)) {
+            throw new BizException("关闭项目前必须填写关闭理由");
+        }
+        String reason = closeReason.trim();
+        if (reason.length() > 500) {
+            throw new BizException("关闭理由不能超过500个字符");
+        }
+
+        TestProject p = new TestProject();
+        p.setId(id);
+        p.setStatus("CLOSED");
+        p.setCloseReason(reason);
+        p.setCloseBy(UserContext.requireUserId());
+        p.setCloseByName(UserContext.getRealName());
+        p.setCloseTime(java.time.LocalDateTime.now());
+        projectMapper.updateById(p);
+
+        int recycled = resourceService.recycleByProject(id);
+        if (recycled > 0) {
+            log.info("项目[{}]关闭,自动回收资源 {} 个", id, recycled);
         }
     }
 

@@ -38,6 +38,10 @@ public class TestProject {
     private LocalDate testEndTime;
     private String testConclusion;
     private String status;
+    private String closeReason;
+    private Long closeBy;
+    private String closeByName;
+    private LocalDateTime closeTime;
     private LocalDateTime updateTime;
     private String reportLink;
     private String bidStatus;
