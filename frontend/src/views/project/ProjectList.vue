@@ -74,16 +74,21 @@
               <template v-else-if="col.prop === 'updateTime'">
                 {{ formatDateTime(row.updateTime) }}
               </template>
+              <template v-else-if="col.prop === 'closeReason'">
+                {{ row.status === 'CLOSED' ? row.closeReason : '' }}
+              </template>
               <template v-else-if="col.prop === 'testType'">
                 {{ formatTestType(row.testType) }}
               </template>
             </template>
           </el-table-column>
         </template>
-        <el-table-column label="操作" :width="colWidths.__ops || 220" fixed="right">
+        <el-table-column label="操作" :width="colWidths.__ops || 260" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" size="small" @click="$router.push(`/project/${row.id}`)">详情</el-button>
+            <el-button v-if="canManageClosedRow(row)" link type="primary" size="small" @click="$router.push(`/project/${row.id}?edit=1`)">修改</el-button>
             <el-button v-if="canCloseRow(row)" link type="warning" size="small" @click="openCloseDialog(row)">关闭</el-button>
+            <el-button v-if="canManageClosedRow(row)" link type="success" size="small" :loading="restartingId === row.id" @click="handleRestart(row)">重新启动</el-button>
             <el-button v-if="canDeleteRow(row)" link type="danger" size="small" @click="handleDelete(row)">删除</el-button>
           </template>
         </el-table-column>
@@ -93,7 +98,7 @@
     <el-dialog v-model="closeVisible" title="关闭项目" width="560px" :close-on-click-modal="false">
       <el-alert type="warning" :closable="false" show-icon style="margin-bottom:16px">
         <template #title>关闭表示项目未测试完成，后续不再测试</template>
-        <template #default>关闭后不能填写进展、上传报告或变更状态，项目名下借用的资源会自动回收。</template>
+        <template #default>关闭后不能填写进展或上传报告，项目名下借用的资源会自动回收；如测试计划恢复，可修改项目信息并重新启动。</template>
       </el-alert>
       <div style="margin-bottom:12px">项目：<strong>{{ closeForm.projectName }}</strong></div>
       <el-form label-position="top" @submit.prevent>
@@ -112,7 +117,7 @@
 <script setup>
 import { ref, computed, watch, onMounted, onActivated } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getProjectPage, deleteProject, closeProject, getAllDict, getDimensionStats, exportProjects } from '../../api'
+import { getProjectPage, deleteProject, closeProject, restartProject, getAllDict, getDimensionStats, exportProjects } from '../../api'
 import { useUserStore } from '../../store/user'
 import { formatDateTime, formatTestType } from '../../utils/format'
 import { Search, SetUp, Download } from '@element-plus/icons-vue'
@@ -145,9 +150,15 @@ const canCloseRow = (row) => {
   if (userStore.hasRole('ADMIN')) return true
   return String(row.testerIds || '').split(',').map(s => s.trim()).includes(String(userStore.userId))
 }
+const canManageClosedRow = (row) => {
+  if (row.status !== 'CLOSED') return false
+  if (userStore.hasRole('ADMIN')) return true
+  return String(row.testerIds || '').split(',').map(s => s.trim()).includes(String(userStore.userId))
+}
 const closeVisible = ref(false)
 const closeSaving = ref(false)
 const closeForm = ref({ id: null, projectName: '', closeReason: '' })
+const restartingId = ref(null)
 
 const statusMap = { NOT_START: '未开始', IN_PROGRESS: '进行中', PAUSED: '暂停', COMPLETED: '已完成', CLOSED: '关闭', REJECTED: '已驳回' }
 const statusType = (s) => ({ NOT_START: 'info', IN_PROGRESS: 'warning', PAUSED: 'warning', COMPLETED: 'success', CLOSED: 'info', REJECTED: 'danger' }[s] || '')
@@ -170,7 +181,7 @@ const defaultColumns = [
   { prop: 'testType', label: '测试类型', width: 110, visible: false, custom: true },
   { prop: 'deviceType', label: '测试设备', width: 110, visible: false },
   { prop: 'status', label: '状态', width: 90, visible: true, custom: true, tooltip: false },
-  { prop: 'closeReason', label: '关闭理由', width: 220, visible: false },
+  { prop: 'closeReason', label: '关闭理由', width: 220, visible: false, custom: true },
   { prop: 'isKeyProject', label: '重点', width: 70, visible: true, custom: true, tooltip: false },
   { prop: 'testStartTime', label: '开始时间', width: 110, visible: false },
   { prop: 'testEndTime', label: '结束时间', width: 110, visible: false },
@@ -290,6 +301,22 @@ const confirmClose = async () => {
     await load()
   } finally {
     closeSaving.value = false
+  }
+}
+
+const handleRestart = async (row) => {
+  await ElMessageBox.confirm(
+    `重新启动后项目【${row.projectName}】将恢复为“进行中”，可继续填写进展、上传报告。确认重新启动吗？`,
+    '重新启动项目',
+    { confirmButtonText: '确认启动', cancelButtonText: '取消', type: 'warning' }
+  )
+  restartingId.value = row.id
+  try {
+    await restartProject({ id: row.id })
+    ElMessage.success('项目已重新启动')
+    await load()
+  } finally {
+    restartingId.value = null
   }
 }
 

@@ -81,6 +81,13 @@ public class ProjectController {
         return Result.ok();
     }
 
+    @PostMapping("/restart")
+    public Result<Void> restartProject(@RequestBody Map<String, Object> body) {
+        Long id = Long.valueOf(body.get("id").toString());
+        projectService.restartProject(id);
+        return Result.ok();
+    }
+
     @PostMapping("/updateBid")
     public Result<Void> updateBid(@RequestBody Map<String, Object> body) {
         Long id = Long.valueOf(body.get("id").toString());

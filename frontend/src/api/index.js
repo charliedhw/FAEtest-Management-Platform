@@ -72,6 +72,7 @@ export const getProjectDetail = (id) => request.get(`/project/${id}`)
 export const updateProject = (data) => request.post('/project/update', data)
 export const updateProjectStatus = (data) => request.post('/project/updateStatus', data)
 export const closeProject = (data) => request.post('/project/close', data)
+export const restartProject = (data) => request.post('/project/restart', data)
 export const updateProjectBid = (data) => request.post('/project/updateBid', data)
 export const deleteProject = (id) => request.delete(`/project/${id}`)
 

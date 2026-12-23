@@ -46,8 +46,9 @@
           <el-button v-if="project.status === 'PAUSED'" type="primary" size="small" @click="changeStatus('IN_PROGRESS')">恢复</el-button>
           <el-button v-if="['IN_PROGRESS','PAUSED'].includes(project.status)" type="success" size="small" @click="changeStatus('COMPLETED')">完成</el-button>
         </template>
-        <el-button v-if="perm.editProgress" size="small" type="primary" plain @click="openEdit">编辑信息</el-button>
+        <el-button v-if="perm.edit" size="small" type="primary" plain @click="openEdit">编辑信息</el-button>
         <el-button v-if="perm.close" size="small" type="danger" plain @click="openCloseDialog">关闭项目</el-button>
+        <el-button v-if="perm.restart" size="small" type="success" plain :loading="restarting" @click="handleRestart">重新启动</el-button>
         <el-button v-if="perm.setKey" size="small" @click="toggleKey">{{ project.isKeyProject === 1 ? '取消重点' : '设为重点' }}</el-button>
       </div>
     </el-card>
@@ -137,7 +138,7 @@
     <el-dialog v-model="closeVisible" title="关闭项目" width="560px" :close-on-click-modal="false">
       <el-alert type="warning" :closable="false" show-icon style="margin-bottom:16px">
         <template #title>关闭表示项目未测试完成，后续不再测试</template>
-        <template #default>关闭后不能填写进展、上传报告或变更状态，项目名下借用的资源会自动回收。</template>
+        <template #default>关闭后不能填写进展或上传报告，项目名下借用的资源会自动回收；如测试计划恢复，可修改项目信息并重新启动。</template>
       </el-alert>
       <el-form label-position="top" @submit.prevent>
         <el-form-item label="关闭理由" required>
@@ -187,7 +188,8 @@
     </el-dialog>
 
     <!-- 编辑项目信息 -->
-    <el-dialog v-model="editVisible" title="编辑项目信息" width="700px">
+    <el-dialog v-model="editVisible" :title="project.status === 'CLOSED' ? '修改已关闭项目' : '编辑项目信息'" width="700px">
+      <el-alert v-if="project.status === 'CLOSED'" title="当前可修改基本信息；如需继续测试，请保存后使用“重新启动”。" type="info" :closable="false" show-icon style="margin-bottom:16px" />
       <el-form :model="editForm" label-width="110px">
         <el-row :gutter="12">
           <el-col :span="12"><el-form-item label="客户名称"><el-input v-model="editForm.customerName" /></el-form-item></el-col>
@@ -310,7 +312,7 @@
 import { ref, computed, onMounted } from 'vue'
 import { useRoute } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { getProjectDetail, updateProjectStatus, closeProject, updateProject, listProgress, addProgress, listReport, uploadReport, deleteReport, downloadReport, getAllDict, listStage, addStage, updateStage, deleteStage, getProjectProgress, listUserByRole } from '../../api'
+import { getProjectDetail, updateProjectStatus, closeProject, restartProject, updateProject, listProgress, addProgress, listReport, uploadReport, deleteReport, downloadReport, getAllDict, listStage, addStage, updateStage, deleteStage, getProjectProgress, listUserByRole } from '../../api'
 import { formatDateTime, formatDate, formatTestType } from '../../utils/format'
 
 const route = useRoute()
@@ -339,6 +341,7 @@ const stageForm = ref({})
 const closeVisible = ref(false)
 const closeSaving = ref(false)
 const closeReason = ref('')
+const restarting = ref(false)
 
 // 进度条颜色
 const progressColor = computed(() => {
@@ -380,7 +383,9 @@ const perm = computed(() => {
     updateBid: p?.updateBid ?? true,
     setKey: p?.setKey ?? false,
     editProgress: p?.editProgress ?? false,
-    close: p?.close ?? false
+    edit: p?.edit ?? false,
+    close: p?.close ?? false,
+    restart: p?.restart ?? false
   }
 })
 
@@ -439,6 +444,22 @@ const confirmClose = async () => {
     await load()
   } finally {
     closeSaving.value = false
+  }
+}
+
+const handleRestart = async () => {
+  await ElMessageBox.confirm(
+    '重新启动后项目将恢复为“进行中”，可继续填写进展、上传报告。确认重新启动该项目吗？',
+    '重新启动项目',
+    { confirmButtonText: '确认启动', cancelButtonText: '取消', type: 'warning' }
+  )
+  restarting.value = true
+  try {
+    await restartProject({ id: projectId })
+    ElMessage.success('项目已重新启动')
+    await load()
+  } finally {
+    restarting.value = false
   }
 }
 
@@ -563,7 +584,8 @@ const handleDeleteReport = async (row) => {
 }
 
 onMounted(async () => {
-  load()
+  await load()
+  if (route.query.edit === '1' && perm.value.edit) openEdit()
   const res = await getAllDict()
   dicts.value = res.data
   // 加载FAE测试组人员供编辑测试人员下拉

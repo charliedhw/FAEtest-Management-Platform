@@ -256,8 +256,10 @@ public class ProjectServiceImpl implements ProjectService {
         perm.put("startTest", canOperateStatus && !isClosed);
         perm.put("updateBid", true);
         perm.put("setKey", !isClosed && (isAdmin || isApprover));
+        perm.put("edit", canOperateStatus);
         perm.put("editProgress", canOperateStatus && !isClosed);
         perm.put("close", canOperateStatus && !isClosed && !"COMPLETED".equals(project.getStatus()));
+        perm.put("restart", canOperateStatus && isClosed);
         boolean canDelete = isAdmin || roles.contains("RESOURCE_ADMIN") || roles.contains("FAE_LEADER")
                 || ("CLOSED".equals(project.getStatus()) && uid != null && uid.equals(project.getCreateBy()));
         perm.put("delete", canDelete);
@@ -376,11 +378,20 @@ public class ProjectServiceImpl implements ProjectService {
         if (!allowed) {
             throw new BizException("只有管理员或被分配的测试人员才能编辑项目");
         }
-        if ("CLOSED".equals(old.getStatus())) {
-            throw new BizException("项目已关闭，不能编辑或重新进入测试流程");
+        boolean wasClosed = "CLOSED".equals(old.getStatus());
+        if (wasClosed && project.getStatus() != null && !"CLOSED".equals(project.getStatus())) {
+            throw new BizException("项目已关闭，请通过重新启动功能恢复测试");
         }
-        if ("CLOSED".equals(project.getStatus())) {
+        if (!wasClosed && "CLOSED".equals(project.getStatus())) {
             throw new BizException("请通过关闭项目功能填写关闭理由");
+        }
+        if (wasClosed) {
+            // 已关闭项目仅开放基本信息编辑，状态及关闭审计信息须通过专用功能维护
+            project.setStatus("CLOSED");
+            project.setCloseReason(old.getCloseReason());
+            project.setCloseBy(old.getCloseBy());
+            project.setCloseByName(old.getCloseByName());
+            project.setCloseTime(old.getCloseTime());
         }
         // 通用编辑接口也允许携带状态，完成项目时不能绕过结论和报告校验
         if ("COMPLETED".equals(project.getStatus()) && !"COMPLETED".equals(old.getStatus())) {
@@ -414,7 +425,7 @@ public class ProjectServiceImpl implements ProjectService {
         // 开始/暂停/恢复/完成 等状态操作需要权限
         TestProject current = requireStatusOperationProject(id);
         if ("CLOSED".equals(current.getStatus())) {
-            throw new BizException("项目已关闭，后续不再测试，不能变更状态");
+            throw new BizException("项目已关闭，请通过重新启动功能恢复测试");
         }
         if ("CLOSED".equals(status)) {
             throw new BizException("请通过关闭项目功能填写关闭理由");
@@ -469,6 +480,19 @@ public class ProjectServiceImpl implements ProjectService {
         if (recycled > 0) {
             log.info("项目[{}]关闭,自动回收资源 {} 个", id, recycled);
         }
+    }
+
+    @Override
+    public void restartProject(Long id) {
+        TestProject current = requireStatusOperationProject(id);
+        if (!"CLOSED".equals(current.getStatus())) {
+            throw new BizException("只有已关闭的项目可以重新启动");
+        }
+        TestProject p = new TestProject();
+        p.setId(id);
+        p.setStatus("IN_PROGRESS");
+        projectMapper.updateById(p);
+        log.info("项目[{}]由用户[{}]重新启动，恢复为进行中", id, UserContext.requireUserId());
     }
 
     @Override

@@ -28,6 +28,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -164,7 +165,7 @@ class ProjectServiceImplTest {
     void closedProjectCannotChangeStatus() {
         project.setStatus("CLOSED");
         BizException error = assertThrows(BizException.class, () -> service.updateStatus(1L, "IN_PROGRESS"));
-        assertEquals("项目已关闭，后续不再测试，不能变更状态", error.getMessage());
+        assertEquals("项目已关闭，请通过重新启动功能恢复测试", error.getMessage());
         verify(projectMapper, never()).updateById(any(TestProject.class));
         verifyNoInteractions(resourceService);
     }
@@ -184,5 +185,87 @@ class ProjectServiceImplTest {
     void closedProjectCannotEditTestingContent() {
         project.setStatus("CLOSED");
         assertFalse(service.canEditProgress(1L));
+    }
+
+    @Test
+    void closedProjectCanEditBasicInfoWithoutChangingCloseAudit() {
+        project.setStatus("CLOSED");
+        project.setCloseReason("客户暂停测试");
+        project.setCloseBy(3L);
+        project.setCloseByName("原关闭人");
+        java.time.LocalDateTime closeTime = java.time.LocalDateTime.of(2026, 12, 23, 16, 0);
+        project.setCloseTime(closeTime);
+        TestProject update = new TestProject();
+        update.setId(1L);
+        update.setStatus("CLOSED");
+        update.setProjectName("修改后的项目名称");
+        update.setCloseReason("试图篡改关闭理由");
+
+        service.update(update);
+
+        assertEquals("修改后的项目名称", update.getProjectName());
+        assertEquals("客户暂停测试", update.getCloseReason());
+        assertEquals(3L, update.getCloseBy());
+        assertEquals("原关闭人", update.getCloseByName());
+        assertEquals(closeTime, update.getCloseTime());
+        verify(projectMapper).updateById(update);
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void closedProjectCannotRestartThroughGenericUpdate() {
+        project.setStatus("CLOSED");
+        TestProject update = new TestProject();
+        update.setId(1L);
+        update.setStatus("IN_PROGRESS");
+
+        BizException error = assertThrows(BizException.class, () -> service.update(update));
+
+        assertEquals("项目已关闭，请通过重新启动功能恢复测试", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+    }
+
+    @Test
+    void restartChangesClosedProjectToInProgress() {
+        project.setStatus("CLOSED");
+
+        service.restartProject(1L);
+
+        ArgumentCaptor<TestProject> updated = ArgumentCaptor.forClass(TestProject.class);
+        verify(projectMapper).updateById(updated.capture());
+        assertEquals(1L, updated.getValue().getId());
+        assertEquals("IN_PROGRESS", updated.getValue().getStatus());
+        verifyNoInteractions(resourceService);
+    }
+
+    @Test
+    void restartRejectsProjectThatIsNotClosed() {
+        BizException error = assertThrows(BizException.class, () -> service.restartProject(1L));
+        assertEquals("只有已关闭的项目可以重新启动", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+    }
+
+    @Test
+    void restartRequiresAdminOrAssignedTester() {
+        project.setStatus("CLOSED");
+        project.setTesterIds("8");
+
+        BizException error = assertThrows(BizException.class, () -> service.restartProject(1L));
+
+        assertEquals("只有管理员或被分配的FAE测试人员才能操作测试状态", error.getMessage());
+        verify(projectMapper, never()).updateById(any(TestProject.class));
+    }
+
+    @Test
+    void closedPermissionsAllowEditAndRestartButNotTestingContent() {
+        project.setStatus("CLOSED");
+
+        java.util.Map<String, Boolean> permissions = service.calcPermissions(project);
+
+        assertTrue(permissions.get("edit"));
+        assertTrue(permissions.get("restart"));
+        assertFalse(permissions.get("editProgress"));
+        assertFalse(permissions.get("close"));
+        assertFalse(permissions.get("startTest"));
     }
 }

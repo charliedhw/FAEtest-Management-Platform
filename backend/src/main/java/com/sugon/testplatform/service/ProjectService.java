@@ -10,6 +10,7 @@ public interface ProjectService {
     void update(TestProject project);
     void updateStatus(Long id, String status);
     void closeProject(Long id, String closeReason);
+    void restartProject(Long id);
     void updateBid(Long id, String bidStatus, java.math.BigDecimal bidAmount);
     void delete(Long id);
     void checkStartTestPermission(Long id);
